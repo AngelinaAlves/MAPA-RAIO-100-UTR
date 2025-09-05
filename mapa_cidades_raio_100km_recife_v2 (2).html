@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mapa — Cidades num raio de 100 km (ordenado por distância)</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    #map { width: 100%; height: calc(100vh - 56px); }
+    .topbar { padding: 8px 12px; background: #0f6cbd; color: #fff; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, 'Helvetica Neue', Arial, 'Noto Sans', 'Liberation Sans', sans-serif; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .controls button, .controls select { cursor: pointer; border-radius: 6px; border: 1px solid #d0d7de; padding: 6px 10px; font-size: 14px; background:#fff; color:#111; }
+    .controls button:hover { background:#f3f4f6; }
+    .legend { background: white; padding: 10px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,.15); font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, 'Helvetica Neue', Arial, 'Noto Sans', 'Liberation Sans', sans-serif; font-size:13px; }
+    .sidebar { position:absolute; top:70px; right:12px; width:320px; max-width: 85vw; max-height: 75vh; overflow:auto; background:#fff; border-radius:10px; box-shadow:0 2px 10px rgba(0,0,0,.25); padding:10px; z-index: 999; }
+    .sidebar h3 { margin:4px 0 8px; font-size:16px; }
+    .row { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; padding:4px 0; border-bottom:1px solid #f0f0f0; }
+    .row:last-child { border-bottom:none; }
+    .muted { opacity:.75 }
+    .nowrap { white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div style="font-weight:700;">Mapa — Cidades num raio de 100 km</div>
+    <span class="muted">| Ponto central: Av. Recuperação 2848, Guabiraba - Recife</span>
+    <div class="controls">
+      <label>Tipo de lugar:
+        <select id="placeFilter">
+          <option value="city|town|village" selected>City, Town e Village</option>
+          <option value="city|town">Somente City e Town</option>
+          <option value="city">Somente City</option>
+        </select>
+      </label>
+      <button id="exportBtn" title="Baixar lista ordenada por distância">Baixar CSV (ordenado)</button>
+    </div>
+  </div>
+  <div id="map"></div>
+
+  <div class="sidebar" id="sidebar">
+    <h3>Lista (ordenada por distância)</h3>
+    <div class="muted" style="margin-bottom:6px">Clique no nome para focar no mapa</div>
+    <div id="list"></div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script>
+    // Coordenadas aproximadas da Av. da Recuperação (Guabiraba - Recife)
+    const centerLat = -7.9907286;
+    const centerLng = -34.9358796;
+    const radiusMeters = 100000; // 100 km
+
+    const map = L.map('map').setView([centerLat, centerLng], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contrib.'
+    }).addTo(map);
+
+    // Ponto central e círculo
+    L.marker([centerLat, centerLng]).addTo(map)
+      .bindPopup('<b>Ponto central</b><br>Av. Recuperação 2848, Guabiraba - Recife');
+    L.circle([centerLat, centerLng], { radius: radiusMeters, color: '#0860a8', fillColor: '#0f6cbd', fillOpacity: 0.07, weight: 2 }).addTo(map)
+      .bindPopup('Raio de 100 km');
+
+    const layers = { city: L.layerGroup().addTo(map), town: L.layerGroup().addTo(map), village: L.layerGroup().addTo(map) };
+
+    const legend = L.control({position:'bottomleft'});
+    legend.onAdd = function(){
+      const d = L.DomUtil.create('div','legend');
+      d.innerHTML = `
+        <div style="font-weight:600;margin-bottom:6px">Legenda</div>
+        <div><span style="display:inline-block;width:10px;height:10px;background:#b91c1c;border-radius:50%;margin-right:6px"></span> City</div>
+        <div><span style="display:inline-block;width:10px;height:10px;background:#fb923c;border-radius:50%;margin-right:6px"></span> Town</div>
+        <div><span style="display:inline-block;width:10px;height:10px;background:#059669;border-radius:50%;margin-right:6px"></span> Village</div>`;
+      return d;
+    };
+    legend.addTo(map);
+
+    function fmtNum(x){
+      if(x===null||x===undefined||isNaN(x)) return '';
+      return Number(x).toLocaleString('pt-BR');
+    }
+
+    let fetched = [];
+
+    function computeDistanceKm(lat, lon){
+      const R = 6371e3;
+      const φ1 = centerLat * Math.PI/180; const φ2 = lat * Math.PI/180;
+      const Δφ = (lat-centerLat) * Math.PI/180; const Δλ = (lon-centerLng) * Math.PI/180;
+      const a = Math.sin(Δφ/2)**2 + Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)**2;
+      const d = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+      return d/1000;
+    }
+
+    function render(){
+      // Limpa camadas
+      Object.values(layers).forEach(l => l.clearLayers());
+      // Ordena por distância
+      fetched.sort((a,b)=>a.dist_km - b.dist_km);
+      // Adiciona marcadores em ordem
+      fetched.forEach((f, idx)=>{
+        const color = f.place==='city' ? '#b91c1c' : (f.place==='town' ? '#fb923c' : '#059669');
+        const radius = f.place==='city' ? 7 : (f.place==='town' ? 6 : 5);
+        const marker = L.circleMarker([f.lat, f.lon], {radius, color, weight:2, fillOpacity:.65})
+          .bindPopup(`<b>${idx+1}. ${f.name}</b><br>`+
+                     `<i>place</i>=${f.place}<br>`+
+                     `${f.population?`<i>população</i>: ${fmtNum(f.population)}<br>`:''}`+
+                     `<i>distância</i>: ${f.dist_km.toFixed(2)} km`);
+        if(f.place==='city') layers.city.addLayer(marker);
+        else if(f.place==='town') layers.town.addLayer(marker);
+        else layers.village.addLayer(marker);
+        f._marker = marker; // para focar via lista
+      });
+      // Atualiza lista lateral
+      const list = document.getElementById('list');
+      list.innerHTML = '';
+      fetched.forEach((f, idx)=>{
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `<div style=\"flex:1 1 auto;\">\n            <div style=\"font-weight:600; cursor:pointer; color:#0f6cbd\" data-idx=\"${idx}\">${idx+1}. ${f.name}</div>\n            <div class=\"muted\">${f.place}${f.population?` • pop. ${fmtNum(f.population)}`:''}</div>\n          </div>\n          <div class=\"nowrap\">${f.dist_km.toFixed(2)} km</div>`;
+        row.querySelector('[data-idx]').addEventListener('click', (ev)=>{
+          const i = Number(ev.target.getAttribute('data-idx'));
+          const item = fetched[i];
+          map.setView([item.lat, item.lon], 11);
+          if(item._marker) item._marker.openPopup();
+        });
+        list.appendChild(row);
+      });
+    }
+
+    async function fetchPlaces(regex){
+      fetched = [];
+      const overpassUrl = 'https://overpass-api.de/api/interpreter';
+      const query = `\n[out:json][timeout:50];\n(\n  node["place"~"${regex}"](around:${radiusMeters},${centerLat},${centerLng});\n  way["place"~"${regex}"](around:${radiusMeters},${centerLat},${centerLng});\n  relation["place"~"${regex}"](around:${radiusMeters},${centerLat},${centerLng});\n);\nout center tags;`;
+      try{
+        const r = await fetch(overpassUrl, { method:'POST', body: query });
+        const data = await r.json();
+        const elems = data.elements || [];
+        elems.forEach(el=>{
+          const lat = el.lat || (el.center && el.center.lat);
+          const lon = el.lon || (el.center && el.center.lon);
+          if(lat==null || lon==null) return;
+          const tags = el.tags || {};
+          const place = tags.place || 'unknown';
+          const name = tags['name:pt'] || tags.name || '(sem nome)';
+          // Tenta extrair população numérica
+          let popRaw = tags.population || null;
+          let popNum = null;
+          if(popRaw){
+            const clean = String(popRaw).replace(/[^0-9]/g,'');
+            if(clean.length) popNum = Number(clean);
+          }
+          const dist_km = computeDistanceKm(lat, lon);
+          if (dist_km <= radiusMeters/1000 + 0.0001) {
+            fetched.push({ name, place, lat, lon, population: popNum, population_raw: popRaw, dist_km });
+          }
+        });
+        render();
+      }catch(err){
+        console.error(err);
+        alert('Não foi possível carregar as cidades do Overpass agora. Tente novamente mais tarde.');
+      }
+    }
+
+    document.getElementById('placeFilter').addEventListener('change', (e)=>{
+      fetchPlaces(e.target.value);
+    });
+
+    document.getElementById('exportBtn').addEventListener('click', ()=>{
+      if(!fetched.length){ alert('Ainda carregando… aguarde e tente novamente.'); return; }
+      const header = ['ordem','nome','tipo_place','lat','lon','distancia_km','populacao'];
+      const rows = fetched.map((f, i)=> [i+1, f.name, f.place, f.lat, f.lon, f.dist_km.toFixed(2), f.population ?? '']);
+      const csv = [header.join(','), ...rows.map(r=>r.join(','))].join('\n');
+      const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'cidades_raio_100km_recife_ordenado.csv';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+    });
+
+    // Primeira carga
+    fetchPlaces('city|town|village');
+  </script>
+</body>
+</html>
